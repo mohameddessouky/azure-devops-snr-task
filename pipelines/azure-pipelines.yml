@@ -1,0 +1,54 @@
+variables:
+  vmImage: 'ubuntu-latest'
+  imageName: 'node-hello'
+  imageTag: '$(Build.BuildId)'
+
+stages:
+- stage: Build
+  jobs:
+  - job: BuildAndPush
+    pool:
+      vmImage: $(vmImage)
+    steps:
+    - task: AzureCLI@2
+      inputs:
+        azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+        scriptType: bash
+        scriptLocation: inlineScript
+        inlineScript: |
+          az acr login -n $(ACR_NAME)
+          LOGIN_SERVER=$(az acr show -n $(ACR_NAME) --query loginServer -o tsv)
+          IMAGE="$LOGIN_SERVER/$(imageName):$(imageTag)"
+          docker build -t "$IMAGE" docker
+          docker push "$IMAGE"
+
+- stage: Deploy
+  jobs:
+  - job: TerraformApply
+    pool:
+      vmImage: $(vmImage)
+    steps:
+    - script: |
+        curl -s https://raw.githubusercontent.com/aquasecurity/tfsec/master/scripts/install_linux.sh | bash
+        ./tfsec .
+      displayName: 'Run tfsec security scan'
+    - task: AzureCLI@2
+      inputs:
+        azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+        scriptType: bash
+        scriptLocation: inlineScript
+        inlineScript: |
+          sudo apt-get update -y && sudo apt-get install -y unzip
+          curl -sSL https://releases.hashicorp.com/terraform/1.6.6/terraform_1.6.6_linux_amd64.zip -o tf.zip
+          sudo unzip -o tf.zip -d /usr/local/bin && rm tf.zip
+          cd terraform
+          cat > terraform.tfvars <<EOF
+          name = "$(imageName)"
+          location = "$(LOCATION)"
+          acr_name = "$(ACR_NAME)"
+          containerapp_env_name = "cae-$(imageName)-demo"
+          image_name = "$(imageName)"
+          image_tag = "$(imageTag)"
+          EOF
+          terraform init
+          terraform apply -auto-approve
